@@ -27,7 +27,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - name: Set up JDK 21 for Android Gradle
         uses: actions/setup-java@v4
@@ -44,10 +43,12 @@ jobs:
       - name: Build Monopoly Deluxe 3D WebGL Bundle
         env:
           VITE_SERVER_URL: https://ais-pre-wh67hmdthmdvv6n3fm4zw4-899561154011.asia-southeast1.run.app
-        run: npm run build
+        run: |
+          npm run build
+          rm -rf dist/assets/aistudio
 
       - name: Install Capacitor Android Packaging Tools
-        run: npm install --no-save @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+        run: npm install --no-save --legacy-peer-deps @capacitor/core@7.6.11 @capacitor/cli@7.6.11 @capacitor/android@7.6.11
 
       - name: Generate Native Android Project
         run: |
