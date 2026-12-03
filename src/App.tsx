@@ -31,6 +31,7 @@ import {
 import {
   INITIAL_BOARD_TILES,
   INITIAL_PLAYERS,
+  CHANCE_CARDS,
   BoardTile,
   PlayerState,
   ChatMessage,
@@ -54,6 +55,14 @@ import {
   updateCloudUserProfile,
 } from './lib/firebase.ts';
 import { soundFX } from './lib/soundEffects.ts';
+
+function formatNetWorthLabel(cash: number, propertyValue: number): string {
+  const total = Math.max(0, cash + propertyValue) * 500;
+  if (total >= 1000000) {
+    return `${(total / 1000000).toFixed(2)}M`;
+  }
+  return `${Math.round(total / 1000)}K`;
+}
 
 // Helper to render realistic 3x3 pip dots on the single UI die (1..6)
 function SinglePipDieBadge({
@@ -243,11 +252,22 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // Connect Socket.IO Real-Time Server
+  // Connect Socket.IO Real-Time Server (supports Web & Capacitor Android APK)
   useEffect(() => {
-    const socket = io({
-      transports: ['websocket', 'polling'],
-    });
+    const envServerUrl = import.meta.env.VITE_SERVER_URL as string | undefined;
+    const isCapacitorNative =
+      typeof window !== 'undefined' &&
+      (window.location.protocol === 'capacitor:' ||
+        (window.location.hostname === 'localhost' && window.location.port === ''));
+    const serverEndpoint =
+      envServerUrl ||
+      (isCapacitorNative
+        ? 'https://ais-pre-wh67hmdthmdvv6n3fm4zw4-899561154011.asia-southeast1.run.app'
+        : undefined);
+
+    const socket = serverEndpoint
+      ? io(serverEndpoint, { transports: ['websocket', 'polling'] })
+      : io({ transports: ['websocket', 'polling'] });
     socketRef.current = socket;
 
     socket.on('connect', () => {
@@ -287,6 +307,98 @@ export default function App() {
   const humanPlayer = players[0] || INITIAL_PLAYERS[0];
   const singleDieValue = dice[0] || 6;
 
+  // Standalone Offline / Local APK Engine Fallback (runs when phone is offline or socket disconnected)
+  const executeLocalSingleDieRoll = useCallback(
+    (activePlayerId: string) => {
+      const d1 = Math.floor(Math.random() * 6) + 1;
+      setDice([d1, 0]);
+
+      setPlayers((prevPlayers) => {
+        const nextPlayers = prevPlayers.map((p) => ({ ...p }));
+        const player = nextPlayers.find((p) => p.id === activePlayerId) || nextPlayers[0];
+        if (!player) return prevPlayers;
+
+        const oldPos = player.position;
+        const newPos = (oldPos + d1) % 20;
+        let passedGo = false;
+        if (oldPos + d1 >= 20) {
+          player.cash += economyConfig.goSalary;
+          passedGo = true;
+        }
+        player.position = newPos;
+
+        const landedTile = tiles[newPos];
+        let logText = `${player.name} rolled ${d1} and walked to ${landedTile.name}.`;
+        if (passedGo) {
+          logText += ` Passed GO (+₹${economyConfig.goSalary})!`;
+        }
+
+        if (landedTile.type === 'tax') {
+          player.cash = Math.max(0, player.cash - economyConfig.taxAmount);
+          logText += ` Paid ₹${economyConfig.taxAmount} Tax.`;
+        } else if (landedTile.type === 'chance' || landedTile.type === 'chest') {
+          const deckCards = CHANCE_CARDS.filter((c) => c.deck === landedTile.type);
+          const card =
+            deckCards[Math.floor(Math.random() * deckCards.length)] || CHANCE_CARDS[0];
+          player.cash = Math.max(0, player.cash + card.amount);
+          if (typeof card.moveToTile === 'number') {
+            player.position = card.moveToTile;
+          }
+          setPendingCardModal({
+            title: card.title,
+            description: card.description,
+            amount: card.amount,
+          });
+          logText += ` Drew ${card.title}: "${card.description}"`;
+        } else if (
+          (landedTile.type === 'property' || landedTile.type === 'utility') &&
+          landedTile.ownerId &&
+          landedTile.ownerId !== player.id &&
+          !landedTile.isMortgaged
+        ) {
+          const owner = nextPlayers.find((p) => p.id === landedTile.ownerId);
+          if (owner) {
+            const rentTable = [
+              landedTile.baseRent,
+              landedTile.rent1House,
+              landedTile.rent2Houses,
+              landedTile.rent3Houses,
+              landedTile.rent4Houses,
+              landedTile.rentHotel,
+            ];
+            const rent = rentTable[Math.min(5, landedTile.houses)] || landedTile.baseRent;
+            player.cash = Math.max(0, player.cash - rent);
+            owner.cash += rent;
+            logText += ` Paid ₹${rent} rent to ${owner.name}.`;
+          }
+        } else if (
+          (landedTile.type === 'property' || landedTile.type === 'utility') &&
+          !landedTile.ownerId &&
+          player.isBot &&
+          player.cash >= landedTile.price + 250
+        ) {
+          player.cash -= landedTile.price;
+          setTiles((prevTiles) =>
+            prevTiles.map((t) => (t.id === landedTile.id ? { ...t, ownerId: player.id } : t))
+          );
+          logText += ` ${player.name} bought ${landedTile.name} for ₹${landedTile.price}!`;
+        }
+
+        // Recalculate Net Worth labels
+        nextPlayers.forEach((p) => {
+          const propVal = tiles
+            .filter((t) => t.ownerId === p.id)
+            .reduce((acc, t) => acc + t.price + t.houses * t.houseCost, 0);
+          p.displayNetWorth = formatNetWorthLabel(p.cash, propVal);
+        });
+
+        setLogs((prevLogs) => [logText, ...prevLogs.slice(0, 24)]);
+        return nextPlayers;
+      });
+    },
+    [economyConfig, tiles]
+  );
+
   const handleRollDice = () => {
     if (isRolling || isPawnWalking) return;
     soundFX.playDiceRoll();
@@ -296,10 +408,14 @@ export default function App() {
 
     setTimeout(() => {
       setIsRolling(false);
-      socketRef.current?.emit('game:rollDice', {
-        roomId,
-        playerId: activePlayer.id,
-      });
+      if (socketRef.current?.connected) {
+        socketRef.current.emit('game:rollDice', {
+          roomId,
+          playerId: activePlayer.id,
+        });
+      } else {
+        executeLocalSingleDieRoll(activePlayer.id);
+      }
 
       if (activePlayer.id === 'p1') {
         const nextXp = xp + 125;
@@ -317,11 +433,15 @@ export default function App() {
     }, 620);
   };
 
-  const handleEndTurn = () => {
+  const handleEndTurn = useCallback(() => {
     if (isRolling || isPawnWalking) return;
     soundFX.playClick();
-    socketRef.current?.emit('game:endTurn', { roomId });
-  };
+    if (socketRef.current?.connected) {
+      socketRef.current.emit('game:endTurn', { roomId });
+    } else {
+      setCurrentTurnIndex((prev) => (prev + 1) % players.length);
+    }
+  }, [isRolling, isPawnWalking, roomId, players.length]);
 
   // Automatic Bot Turn Execution — waits until any box-by-box pawn walk finishes
   const botHasRolledRef = useRef<string | null>(null);
@@ -341,10 +461,14 @@ export default function App() {
         setIsRolling(true);
         setTimeout(() => {
           setIsRolling(false);
-          socketRef.current?.emit('game:rollDice', {
-            roomId,
-            playerId: active.id,
-          });
+          if (socketRef.current?.connected) {
+            socketRef.current.emit('game:rollDice', {
+              roomId,
+              playerId: active.id,
+            });
+          } else {
+            executeLocalSingleDieRoll(active.id);
+          }
         }, 600);
       }, 900);
       return () => clearTimeout(rollTimer);
@@ -352,39 +476,98 @@ export default function App() {
       // Bot already rolled and pawn finished walking box-by-box -> advance turn
       const endTimer = setTimeout(() => {
         botHasRolledRef.current = null;
-        socketRef.current?.emit('game:endTurn', { roomId });
+        if (socketRef.current?.connected) {
+          socketRef.current.emit('game:endTurn', { roomId });
+        } else {
+          setCurrentTurnIndex((prev) => (prev + 1) % players.length);
+        }
       }, 850);
       return () => clearTimeout(endTimer);
     }
-  }, [currentTurnIndex, players, isRolling, isPawnWalking, roomId]);
+  }, [
+    currentTurnIndex,
+    players,
+    isRolling,
+    isPawnWalking,
+    roomId,
+    executeLocalSingleDieRoll,
+  ]);
 
   const handleBuyProperty = (tileId: number) => {
     soundFX.playCoinChime();
-    socketRef.current?.emit('game:buyProperty', {
-      roomId,
-      playerId: humanPlayer.id,
-      tileId,
-    });
+    if (socketRef.current?.connected) {
+      socketRef.current.emit('game:buyProperty', {
+        roomId,
+        playerId: humanPlayer.id,
+        tileId,
+      });
+    } else {
+      const targetTile = tiles.find((t) => t.id === tileId);
+      if (targetTile && !targetTile.ownerId && humanPlayer.cash >= targetTile.price) {
+        setTiles((prev) =>
+          prev.map((t) => (t.id === tileId ? { ...t, ownerId: humanPlayer.id } : t))
+        );
+        setPlayers((prev) =>
+          prev.map((p) =>
+            p.id === humanPlayer.id ? { ...p, cash: p.cash - targetTile.price } : p
+          )
+        );
+        setSelectedTile((prev) =>
+          prev && prev.id === tileId ? { ...prev, ownerId: humanPlayer.id } : prev
+        );
+      }
+    }
     triggerToast('Property purchased! Deed added to your portfolio.');
   };
 
   const handleBuildHouse = (tileId: number) => {
     soundFX.playCoinChime();
-    socketRef.current?.emit('game:buildHouse', {
-      roomId,
-      playerId: humanPlayer.id,
-      tileId,
-    });
+    if (socketRef.current?.connected) {
+      socketRef.current.emit('game:buildHouse', {
+        roomId,
+        playerId: humanPlayer.id,
+        tileId,
+      });
+    } else {
+      const targetTile = tiles.find((t) => t.id === tileId);
+      if (
+        targetTile &&
+        targetTile.ownerId === humanPlayer.id &&
+        targetTile.houses < 5 &&
+        humanPlayer.cash >= targetTile.houseCost
+      ) {
+        setTiles((prev) =>
+          prev.map((t) => (t.id === tileId ? { ...t, houses: t.houses + 1 } : t))
+        );
+        setPlayers((prev) =>
+          prev.map((p) =>
+            p.id === humanPlayer.id ? { ...p, cash: p.cash - targetTile.houseCost } : p
+          )
+        );
+        setSelectedTile((prev) =>
+          prev && prev.id === tileId ? { ...prev, houses: prev.houses + 1 } : prev
+        );
+      }
+    }
     triggerToast('3D House / Hotel constructed on board!');
   };
 
   const handleMortgageProperty = (tileId: number) => {
     soundFX.playClick();
-    socketRef.current?.emit('game:mortgage', {
-      roomId,
-      playerId: humanPlayer.id,
-      tileId,
-    });
+    if (socketRef.current?.connected) {
+      socketRef.current.emit('game:mortgage', {
+        roomId,
+        playerId: humanPlayer.id,
+        tileId,
+      });
+    } else {
+      setTiles((prev) =>
+        prev.map((t) => (t.id === tileId ? { ...t, isMortgaged: !t.isMortgaged } : t))
+      );
+      setSelectedTile((prev) =>
+        prev && prev.id === tileId ? { ...prev, isMortgaged: !prev.isMortgaged } : prev
+      );
+    }
     triggerToast('Property mortgage status updated.');
   };
 
@@ -1011,11 +1194,17 @@ export default function App() {
             onStartMode={(mode, customRoom) => {
               const targetRoom = customRoom || roomId;
               setRoomId(targetRoom);
-              socketRef.current?.emit('room:join', {
-                roomId: targetRoom,
-                playerName,
-                mode,
-              });
+              if (socketRef.current?.connected) {
+                socketRef.current.emit('room:join', {
+                  roomId: targetRoom,
+                  playerName,
+                  mode,
+                });
+              } else {
+                setTiles(INITIAL_BOARD_TILES);
+                setPlayers(INITIAL_PLAYERS);
+                setCurrentTurnIndex(0);
+              }
               triggerToast(`Joined ${mode.toUpperCase()} Match (Room: ${targetRoom})`);
             }}
             onOpenProfile={() => {
@@ -1045,24 +1234,47 @@ export default function App() {
             currentPlayer={humanPlayer}
             chatMessages={chatMessages}
             onSendChat={(text) => {
-              socketRef.current?.emit('chat:send', {
-                roomId,
-                senderId: humanPlayer.id,
-                senderName: playerName,
-                text,
-              });
+              if (socketRef.current?.connected) {
+                socketRef.current.emit('chat:send', {
+                  roomId,
+                  senderId: humanPlayer.id,
+                  senderName: playerName,
+                  text,
+                });
+              } else {
+                setChatMessages((prev) => [
+                  ...prev,
+                  {
+                    id: `m-${Date.now()}`,
+                    senderId: humanPlayer.id,
+                    senderName: playerName,
+                    text,
+                    timestamp: new Date().toTimeString().slice(0, 5),
+                  },
+                ]);
+              }
             }}
             onExecuteTrade={(toPlayerId, offeredTileId, requestedTileId, cash) => {
               soundFX.playCoinChime();
-              socketRef.current?.emit('trade:execute', {
-                roomId,
-                fromPlayerId: humanPlayer.id,
-                toPlayerId,
-                offeredTileId,
-                requestedTileId,
-                offeredCash: cash,
-              });
-              triggerToast('Trade completed via Socket.IO server!');
+              if (socketRef.current?.connected) {
+                socketRef.current.emit('trade:execute', {
+                  roomId,
+                  fromPlayerId: humanPlayer.id,
+                  toPlayerId,
+                  offeredTileId,
+                  requestedTileId,
+                  offeredCash: cash,
+                });
+              } else {
+                setTiles((prev) =>
+                  prev.map((t) => {
+                    if (t.id === offeredTileId) return { ...t, ownerId: toPlayerId };
+                    if (t.id === requestedTileId) return { ...t, ownerId: humanPlayer.id };
+                    return t;
+                  })
+                );
+              }
+              triggerToast('Trade completed!');
             }}
             onSelectTileForDetails={(tile) => setSelectedTile(tile)}
             onClaimReward={handleClaimReward}
@@ -1077,7 +1289,13 @@ export default function App() {
             players={players}
             economyConfig={economyConfig}
             onResetRoom={() => {
-              socketRef.current?.emit('game:resetRoom', { roomId, mode: 'online' });
+              if (socketRef.current?.connected) {
+                socketRef.current.emit('game:resetRoom', { roomId, mode: 'online' });
+              } else {
+                setTiles(INITIAL_BOARD_TILES);
+                setPlayers(INITIAL_PLAYERS);
+                setCurrentTurnIndex(0);
+              }
               triggerToast('Board reset to fresh match state!');
             }}
             onRefreshState={() => {
