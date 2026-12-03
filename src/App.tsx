@@ -6,7 +6,6 @@ import {
   Crown,
   Plus,
   Bell,
-  Mail,
   Settings,
   Gift,
   CheckSquare,
@@ -24,9 +23,9 @@ import {
   Eye,
   EyeOff,
   Camera,
-  ShieldCheck,
   RotateCw,
   Footprints,
+  ArrowLeft,
 } from 'lucide-react';
 import {
   INITIAL_BOARD_TILES,
@@ -85,7 +84,7 @@ function SinglePipDieBadge({
 
   return (
     <div
-      className={`relative w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-gradient-to-br from-white via-[#fffbeb] to-[#e2e8f0] border-2 border-white shadow-[0_6px_14px_rgba(0,0,0,0.55),inset_0_-2px_4px_rgba(0,0,0,0.2)] p-1.5 grid grid-cols-3 grid-rows-3 gap-0.5 transition-transform ${
+      className={`relative w-9 h-9 sm:w-11 sm:h-11 rounded-xl bg-gradient-to-br from-white via-[#fffbeb] to-[#e2e8f0] border-2 border-white shadow-[0_6px_14px_rgba(0,0,0,0.55),inset_0_-2px_4px_rgba(0,0,0,0.2)] p-1.5 grid grid-cols-3 grid-rows-3 gap-0.5 transition-transform ${
         isRolling ? 'animate-spin scale-110' : '-rotate-6 hover:rotate-0'
       }`}
     >
@@ -98,8 +97,8 @@ function SinglePipDieBadge({
               <span
                 className={`rounded-full shadow-inner ${
                   isCenterAce
-                    ? 'w-3 h-3 bg-red-600'
-                    : 'w-2 h-2 sm:w-2.5 sm:h-2.5 bg-slate-900'
+                    ? 'w-2.5 h-2.5 bg-red-600'
+                    : 'w-2 h-2 bg-slate-900'
                 }`}
               />
             )}
@@ -111,6 +110,9 @@ function SinglePipDieBadge({
 }
 
 export default function App() {
+  // Primary Screen Navigation: Starts on 'home' (Main Menu Lobby matching reference photo) -> 'board' (3D Gameplay)
+  const [activeScreen, setActiveScreen] = useState<'home' | 'board'>('home');
+
   // Socket.IO & Authoritative Game State
   const socketRef = useRef<Socket | null>(null);
   const [roomId, setRoomId] = useState<string>('DELUXE-01');
@@ -122,7 +124,7 @@ export default function App() {
   const [isRolling, setIsRolling] = useState<boolean>(false);
   const [isPawnWalking, setIsPawnWalking] = useState<boolean>(false);
   const [logs, setLogs] = useState<string[]>([
-    'Welcome to Monopoly Deluxe 3D! Tap ROLL DICE to walk box-by-box.',
+    'Your Turn! Tap ROLL DICE to roll the single die and walk box-by-box.',
   ]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
     {
@@ -139,6 +141,10 @@ export default function App() {
     taxAmount: 200,
     maxHouses: 4,
   });
+
+  // Track when human player has rolled and we are waiting for their pawn to finish walking box-by-box
+  const humanTurnPendingLandingRef = useRef<boolean>(false);
+  const [isLandingDecisionModal, setIsLandingDecisionModal] = useState<boolean>(false);
 
   // Viewport & Forced Widescreen Landscape Orientation State
   const [viewport, setViewport] = useState<{ width: number; height: number }>(() => ({
@@ -211,13 +217,73 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [toastBanner]);
 
-  // Display pending Chance / Community Chest card only AFTER the pawn finishes walking box-by-box
+  // Support Android Hardware Back Button & Escape key to close any open modal or return to Home Screen
   useEffect(() => {
-    if (!isPawnWalking && pendingCardModal) {
-      setActiveChanceCard(pendingCardModal);
-      setPendingCardModal(null);
-    }
-  }, [isPawnWalking, pendingCardModal]);
+    const closeTopmostModalOrScreen = () => {
+      if (selectedTile) {
+        setSelectedTile(null);
+        return true;
+      }
+      if (activeChanceCard) {
+        setActiveChanceCard(null);
+        return true;
+      }
+      if (showProfileModal) {
+        setShowProfileModal(false);
+        return true;
+      }
+      if (showSpinModal) {
+        setShowSpinModal(false);
+        return true;
+      }
+      if (utilityModalMode) {
+        setUtilityModalMode(null);
+        return true;
+      }
+      if (showAdminModal) {
+        setShowAdminModal(false);
+        return true;
+      }
+      if (showHomeLobbyModal) {
+        setShowHomeLobbyModal(false);
+        return true;
+      }
+      if (activeScreen === 'board') {
+        setActiveScreen('home');
+        return true;
+      }
+      return false;
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeTopmostModalOrScreen();
+      }
+    };
+
+    const handlePopState = () => {
+      if (closeTopmostModalOrScreen()) {
+        window.history.pushState({ monopoly: true }, '');
+      }
+    };
+
+    window.history.pushState({ monopoly: true }, '');
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [
+    selectedTile,
+    activeChanceCard,
+    showProfileModal,
+    showSpinModal,
+    utilityModalMode,
+    showAdminModal,
+    showHomeLobbyModal,
+    activeScreen,
+  ]);
 
   // Connect Firebase Auth Listener
   useEffect(() => {
@@ -307,7 +373,64 @@ export default function App() {
   const humanPlayer = players[0] || INITIAL_PLAYERS[0];
   const singleDieValue = dice[0] || 6;
 
-  // Standalone Offline / Local APK Engine Fallback (runs when phone is offline or socket disconnected)
+  const advanceTurnToNextPlayer = useCallback(() => {
+    if (socketRef.current?.connected) {
+      socketRef.current.emit('game:endTurn', { roomId });
+    } else {
+      setCurrentTurnIndex((prev) => (prev + 1) % players.length);
+    }
+  }, [roomId, players.length]);
+
+  // Display pending Chance / Community Chest card OR Property Landing Decision Modal AFTER the pawn finishes walking box-by-box!
+  useEffect(() => {
+    if (isPawnWalking || isRolling) return;
+
+    if (pendingCardModal) {
+      setActiveChanceCard(pendingCardModal);
+      setPendingCardModal(null);
+      return;
+    }
+
+    if (humanTurnPendingLandingRef.current) {
+      humanTurnPendingLandingRef.current = false;
+      const landedTile = tiles[humanPlayer.position];
+      if (!landedTile) {
+        advanceTurnToNextPlayer();
+        return;
+      }
+
+      const isUnownedPurchasable =
+        (landedTile.type === 'property' || landedTile.type === 'utility') && !landedTile.ownerId;
+      const isHumanOwnedBuildable =
+        landedTile.type === 'property' &&
+        landedTile.ownerId === humanPlayer.id &&
+        landedTile.houses < 5;
+
+      if (isUnownedPurchasable || isHumanOwnedBuildable) {
+        // Automatically open Property Details Card so the player can Buy or Build or Pass!
+        setIsLandingDecisionModal(true);
+        setSelectedTile(landedTile);
+      } else if (landedTile.type !== 'chance' && landedTile.type !== 'chest') {
+        // Landed on Tax / GO / Free Parking / Jail / Opponent's Property -> show toast & auto-advance turn
+        triggerToast(`Landed on ${landedTile.name}! Next player's turn...`);
+        const timer = setTimeout(() => {
+          advanceTurnToNextPlayer();
+        }, 1100);
+        return () => clearTimeout(timer);
+      }
+    }
+  }, [
+    isPawnWalking,
+    isRolling,
+    pendingCardModal,
+    tiles,
+    humanPlayer.position,
+    humanPlayer.id,
+    advanceTurnToNextPlayer,
+    triggerToast,
+  ]);
+
+  // Standalone Offline / Local APK Engine Fallback
   const executeLocalSingleDieRoll = useCallback(
     (activePlayerId: string) => {
       const d1 = Math.floor(Math.random() * 6) + 1;
@@ -405,6 +528,9 @@ export default function App() {
     setIsRolling(true);
 
     const activePlayer = players[currentTurnIndex] || players[0];
+    if (!activePlayer.isBot) {
+      humanTurnPendingLandingRef.current = true;
+    }
 
     setTimeout(() => {
       setIsRolling(false);
@@ -433,25 +559,16 @@ export default function App() {
     }, 620);
   };
 
-  const handleEndTurn = useCallback(() => {
-    if (isRolling || isPawnWalking) return;
-    soundFX.playClick();
-    if (socketRef.current?.connected) {
-      socketRef.current.emit('game:endTurn', { roomId });
-    } else {
-      setCurrentTurnIndex((prev) => (prev + 1) % players.length);
-    }
-  }, [isRolling, isPawnWalking, roomId, players.length]);
-
-  // Automatic Bot Turn Execution — waits until any box-by-box pawn walk finishes
+  // Automatic Bot Turn Execution — only runs while on the 'board' screen and waits until any box-by-box pawn walk finishes
   const botHasRolledRef = useRef<string | null>(null);
   useEffect(() => {
+    if (activeScreen !== 'board') return;
     const active = players[currentTurnIndex];
     if (!active || !active.isBot) {
       botHasRolledRef.current = null;
       return;
     }
-    if (isRolling || isPawnWalking) return;
+    if (isRolling || isPawnWalking || selectedTile || activeChanceCard) return;
 
     const turnKey = `${currentTurnIndex}-${active.id}`;
     if (botHasRolledRef.current !== turnKey) {
@@ -470,27 +587,27 @@ export default function App() {
             executeLocalSingleDieRoll(active.id);
           }
         }, 600);
-      }, 900);
+      }, 850);
       return () => clearTimeout(rollTimer);
     } else {
       // Bot already rolled and pawn finished walking box-by-box -> advance turn
       const endTimer = setTimeout(() => {
         botHasRolledRef.current = null;
-        if (socketRef.current?.connected) {
-          socketRef.current.emit('game:endTurn', { roomId });
-        } else {
-          setCurrentTurnIndex((prev) => (prev + 1) % players.length);
-        }
-      }, 850);
+        advanceTurnToNextPlayer();
+      }, 800);
       return () => clearTimeout(endTimer);
     }
   }, [
+    activeScreen,
     currentTurnIndex,
     players,
     isRolling,
     isPawnWalking,
+    selectedTile,
+    activeChanceCard,
     roomId,
     executeLocalSingleDieRoll,
+    advanceTurnToNextPlayer,
   ]);
 
   const handleBuyProperty = (tileId: number) => {
@@ -512,12 +629,14 @@ export default function App() {
             p.id === humanPlayer.id ? { ...p, cash: p.cash - targetTile.price } : p
           )
         );
-        setSelectedTile((prev) =>
-          prev && prev.id === tileId ? { ...prev, ownerId: humanPlayer.id } : prev
-        );
       }
     }
     triggerToast('Property purchased! Deed added to your portfolio.');
+    if (isLandingDecisionModal) {
+      setIsLandingDecisionModal(false);
+      setSelectedTile(null);
+      advanceTurnToNextPlayer();
+    }
   };
 
   const handleBuildHouse = (tileId: number) => {
@@ -544,12 +663,14 @@ export default function App() {
             p.id === humanPlayer.id ? { ...p, cash: p.cash - targetTile.houseCost } : p
           )
         );
-        setSelectedTile((prev) =>
-          prev && prev.id === tileId ? { ...prev, houses: prev.houses + 1 } : prev
-        );
       }
     }
     triggerToast('3D House / Hotel constructed on board!');
+    if (isLandingDecisionModal) {
+      setIsLandingDecisionModal(false);
+      setSelectedTile(null);
+      advanceTurnToNextPlayer();
+    }
   };
 
   const handleMortgageProperty = (tileId: number) => {
@@ -674,6 +795,7 @@ export default function App() {
             selectedTileId={selectedTile?.id ?? null}
             onSelectTile={(tile) => {
               soundFX.playClick();
+              setIsLandingDecisionModal(false);
               if (tile.type === 'chance' || tile.type === 'chest') {
                 setActiveChanceCard({
                   title: tile.name,
@@ -693,270 +815,169 @@ export default function App() {
         {/* Warm Vignette Frame */}
         <div className="pointer-events-none absolute inset-0 z-10 shadow-[inset_0_0_55px_rgba(0,0,0,0.65)]" />
 
-        {/* 2. Widescreen Landscape Top HUD Bar (Matches Reference Image) */}
-        <header className="relative z-20 flex items-center justify-between gap-2 px-3 sm:px-5 pt-2">
-          {/* Left: Player Profile Pill (Sma Lv. 24 + XP Bar) */}
-          <button
-            onClick={() => {
-              soundFX.playClick();
+        {/* SCREEN A: MAIN HOME LOBBY SCREEN (Shown first on launch, matching bottom-left of reference image) */}
+        {activeScreen === 'home' && (
+          <HomeLobbyModal
+            playerName={playerName}
+            level={level}
+            coins={coins}
+            gems={gems}
+            roomId={roomId}
+            isFullScreenHome={true}
+            onStartMode={(mode, customRoom) => {
+              const targetRoom = customRoom || roomId;
+              setRoomId(targetRoom);
+              if (socketRef.current?.connected) {
+                socketRef.current.emit('room:join', {
+                  roomId: targetRoom,
+                  playerName,
+                  mode,
+                });
+              } else {
+                setTiles(INITIAL_BOARD_TILES);
+                setPlayers(INITIAL_PLAYERS);
+                setCurrentTurnIndex(0);
+              }
+              setActiveScreen('board');
+              triggerToast('Your Turn! Tap ROLL DICE to move your 3D Goti.');
+            }}
+            onOpenProfile={() => {
               setShowProfileModal(true);
             }}
-            className="flex items-center gap-2 pr-3 sm:pr-4 pl-1 py-1 rounded-full bg-[#1a1333]/95 border-2 border-amber-400/75 shadow-[0_6px_18px_rgba(0,0,0,0.6)] hover:border-amber-300 transition-all shrink-0"
-          >
-            <PlayerAvatarIllustration avatarId="sma" size="sm" borderColor="#fbbf24" />
-            <div className="text-left">
-              <div className="flex items-center gap-1.5">
-                <Crown className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />
-                <span className="font-['Outfit'] font-extrabold text-xs sm:text-base text-white leading-none">
-                  {playerName}
-                </span>
-              </div>
-              <div className="mt-1 flex items-center gap-1">
-                <span className="px-1.5 py-0.5 rounded bg-gradient-to-b from-amber-300 to-amber-500 text-stone-950 font-['Outfit'] font-black text-[9px] sm:text-[10px] leading-none shadow">
-                  Lv. {level}
-                </span>
-                <div className="relative w-24 sm:w-32 h-3.5 rounded-full bg-[#0e0a1f] border border-indigo-300/35 overflow-hidden">
-                  <div
-                    className="h-full bg-gradient-to-r from-blue-500 to-cyan-400"
-                    style={{ width: `${Math.min(100, Math.round((xp / maxXp) * 100))}%` }}
-                  />
-                  <span className="absolute inset-0 flex items-center justify-center text-[8px] sm:text-[9px] font-bold text-white tabular-nums">
-                    {xp.toLocaleString()} / {maxXp.toLocaleString()}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </button>
-
-          {/* Center: Live Step-by-Step Status Pill */}
-          <div className="hidden md:flex items-center gap-2 px-3 py-1 rounded-full bg-[#1a1230]/90 border border-amber-400/35 text-xs text-slate-200 shadow-lg max-w-md truncate">
-            {isPawnWalking ? (
-              <span className="flex items-center gap-1.5 font-extrabold text-amber-300 animate-pulse">
-                <Footprints className="w-3.5 h-3.5" />
-                <span>
-                  {currentPlayer.name}&apos;s Goti walking {singleDieValue}{' '}
-                  {singleDieValue === 1 ? 'box' : 'boxes'}...
-                </span>
-              </span>
-            ) : (
-              <span className="truncate font-semibold text-amber-100">
-                {logs[0] || `Turn: ${currentPlayer.name}`}
-              </span>
-            )}
-          </div>
-
-          {/* Right: Currencies (Coins, Gems, Tickets) & Action Icons */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Coins */}
-            <button
-              onClick={() => setUtilityModalMode('shop')}
-              className="flex items-center gap-1.5 pl-1.5 pr-1.5 py-1 rounded-full bg-[#1a1333]/95 border border-indigo-300/40 shadow-lg"
-            >
-              <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-gradient-to-b from-yellow-300 to-amber-500 border border-yellow-100 flex items-center justify-center font-['Outfit'] font-black text-stone-950 text-[11px] shadow">
-                S
-              </div>
-              <span className="font-['Outfit'] font-extrabold text-xs sm:text-sm text-white tabular-nums">
-                {coins.toLocaleString()}
-              </span>
-              <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-emerald-500 flex items-center justify-center text-white shadow">
-                <Plus className="w-3 h-3 stroke-[3]" />
-              </span>
-            </button>
-
-            {/* Gems */}
-            <button
-              onClick={() => setUtilityModalMode('shop')}
-              className="flex items-center gap-1.5 pl-1.5 pr-1.5 py-1 rounded-full bg-[#1a1333]/95 border border-indigo-300/40 shadow-lg"
-            >
-              <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-gradient-to-b from-fuchsia-400 to-purple-700 border border-fuchsia-200 flex items-center justify-center text-white text-[10px] shadow">
-                ◆
-              </div>
-              <span className="font-['Outfit'] font-extrabold text-xs sm:text-sm text-white tabular-nums">
-                {gems.toLocaleString()}
-              </span>
-              <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-emerald-500 flex items-center justify-center text-white shadow">
-                <Plus className="w-3 h-3 stroke-[3]" />
-              </span>
-            </button>
-
-            {/* Tickets 30/30 */}
-            <button
-              onClick={() => setShowSpinModal(true)}
-              className="hidden sm:flex items-center gap-1.5 pl-2 pr-1.5 py-1 rounded-full bg-[#1a1333]/95 border border-indigo-300/40 shadow-lg"
-            >
-              <span className="px-1 py-0.5 rounded bg-amber-400 text-stone-950 font-black text-[10px]">
-                ★
-              </span>
-              <span className="font-['Outfit'] font-extrabold text-xs sm:text-sm text-white tabular-nums">
-                {tickets}/30
-              </span>
-              <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-emerald-500 flex items-center justify-center text-white shadow">
-                <Plus className="w-3 h-3 stroke-[3]" />
-              </span>
-            </button>
-
-            {/* Landscape Orientation Toggle Button (for Portrait Phones) */}
-            {isPortraitViewport && (
-              <button
-                onClick={() => setAutoRotateLandscape((prev) => !prev)}
-                className="px-2.5 h-8 sm:h-9 rounded-full bg-amber-400/20 border border-amber-400/70 flex items-center gap-1 text-amber-300 hover:bg-amber-400 hover:text-stone-950 font-['Outfit'] font-bold text-[11px] shadow-lg transition-colors"
-                title="Toggle Landscape Rotation"
-              >
-                <RotateCw className="w-3.5 h-3.5" />
-                <span>{autoRotateLandscape ? 'Landscape' : 'Rotate'}</span>
-              </button>
-            )}
-
-            {/* Notifications Bell */}
-            <button
-              onClick={() => triggerToast(logs[0] || 'Match in progress')}
-              className="relative w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#1a1333]/95 border border-indigo-300/40 flex items-center justify-center text-slate-100 hover:text-amber-300 shadow-lg"
-              aria-label="Notifications"
-            >
-              <Bell className="w-4 h-4" />
-              <span className="absolute top-0.5 right-0.5 w-2.5 h-2.5 rounded-full bg-red-500 border border-white" />
-            </button>
-
-            {/* Lobby Button */}
-            <button
-              onClick={() => setShowHomeLobbyModal(true)}
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#1a1333]/95 border border-indigo-300/40 flex items-center justify-center text-slate-100 hover:text-amber-300 shadow-lg"
-              aria-label="Open Game Lobby"
-              title="Home Lobby"
-            >
-              <Mail className="w-4 h-4" />
-            </button>
-
-            {/* Admin & Unity C# Stack Button */}
-            <button
-              onClick={() => setShowAdminModal(true)}
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#1a1333]/95 border border-amber-400/60 flex items-center justify-center text-amber-300 hover:bg-amber-400 hover:text-stone-950 shadow-lg transition-colors"
-              aria-label="Open Admin Panel"
-              title="Admin Panel & Unity C#"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
-          </div>
-        </header>
-
-        {/* Live Toast Notification */}
-        {toastBanner && (
-          <div className="absolute top-14 left-1/2 -translate-x-1/2 z-40 px-4 py-1.5 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 text-stone-950 font-['Outfit'] font-extrabold text-xs sm:text-sm shadow-xl whitespace-nowrap">
-            {toastBanner}
-          </div>
+            onOpenAdmin={() => {
+              setShowAdminModal(true);
+            }}
+            onClose={() => setActiveScreen('board')}
+          />
         )}
 
-        {/* Zen Mode Restore Button when HUD is collapsed */}
-        {hudCollapsed && (
-          <button
-            onClick={() => setHudCollapsed(false)}
-            className="absolute bottom-4 right-4 z-30 px-4 py-2 rounded-full bg-amber-400 text-stone-950 font-['Outfit'] font-extrabold text-xs shadow-xl flex items-center gap-1.5"
-          >
-            <Eye className="w-4 h-4" />
-            <span>Show Game HUD</span>
-          </button>
-        )}
-
-        {!hudCollapsed && (
+        {/* SCREEN B: 3D BOARD GAMEPLAY HUD (Only shown after tapping Play Now / Play Online / vs Computer) */}
+        {activeScreen === 'board' && (
           <>
-            {/* 3. Left Vertical 4-Player Roster Stack (Exact Match to Reference Photo) */}
-            <aside className="absolute left-2.5 sm:left-4 top-14 sm:top-16 z-20 flex flex-col gap-1.5 sm:gap-2 w-36 sm:w-48">
-              {players.map((player, index) => {
-                const isTurn = currentTurnIndex === index;
-                const currentBox = tiles[player.position]?.shortName || 'GO';
-                return (
-                  <div
-                    key={player.id}
-                    onClick={() => {
-                      const t = tiles[player.position];
-                      if (t) setSelectedTile(t);
-                    }}
-                    className={`cursor-pointer flex items-center justify-between px-2 sm:px-2.5 py-1.5 sm:py-2 rounded-2xl transition-all ${
-                      isTurn
-                        ? 'bg-gradient-to-r from-[#2e235c]/95 to-[#1f1742]/95 border-2 border-amber-400 shadow-[0_0_18px_rgba(251,191,36,0.5)] scale-[1.02]'
-                        : 'bg-[#1a1433]/90 border border-indigo-300/30 hover:border-indigo-300/60 shadow-md'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <PlayerAvatarIllustration
-                        avatarId={player.avatarId}
-                        size="sm"
-                        borderColor={isTurn ? '#fbbf24' : player.colorHex}
-                      />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1">
-                          {player.isCrown && (
-                            <Crown className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0" />
-                          )}
-                          <span className="font-['Outfit'] font-bold text-xs sm:text-sm text-white truncate">
-                            {player.name}
-                          </span>
-                        </div>
-                        <div className="font-['Outfit'] font-extrabold text-[11px] sm:text-xs text-amber-300 tabular-nums">
-                          ₹ {player.displayNetWorth}
-                        </div>
-                        <div className="text-[9px] text-slate-300/80 truncate">
-                          Box: {currentBox}
-                        </div>
-                      </div>
-                    </div>
+            {/* 2. Widescreen Landscape Top HUD Bar (Compact & Safe from Android Status Bar) */}
+            <header className="relative z-20 flex items-center justify-between gap-1.5 px-2.5 sm:px-4 pt-1.5">
+              {/* Left: Back to Home Button + Player Profile Pill */}
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={() => {
+                    soundFX.playClick();
+                    setActiveScreen('home');
+                  }}
+                  className="px-2.5 h-8 sm:h-9 rounded-full bg-[#1a1333]/95 border border-amber-400/70 flex items-center gap-1 text-amber-300 hover:bg-amber-400 hover:text-stone-950 font-['Outfit'] font-extrabold text-xs shadow-lg transition-colors"
+                  title="Return to Main Menu"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Home</span>
+                </button>
 
-                    <div className="flex flex-col items-end gap-1 shrink-0">
-                      <span
-                        className={`w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full border border-white/70 ${
-                          isTurn ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-emerald-500/80'
-                        }`}
+                <button
+                  onClick={() => {
+                    soundFX.playClick();
+                    setShowProfileModal(true);
+                  }}
+                  className="flex items-center gap-1.5 pr-2.5 sm:pr-3.5 pl-1 py-0.5 rounded-full bg-[#1a1333]/95 border-2 border-amber-400/75 shadow-[0_6px_18px_rgba(0,0,0,0.6)] hover:border-amber-300 transition-all shrink-0"
+                >
+                  <PlayerAvatarIllustration avatarId="sma" size="sm" borderColor="#fbbf24" />
+                  <div className="text-left">
+                    <div className="flex items-center gap-1">
+                      <Crown className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0" />
+                      <span className="font-['Outfit'] font-extrabold text-xs sm:text-sm text-white leading-none">
+                        {playerName}
+                      </span>
+                      <span className="px-1 py-0.2 rounded bg-gradient-to-b from-amber-300 to-amber-500 text-stone-950 font-['Outfit'] font-black text-[9px] leading-none">
+                        Lv.{level}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 relative w-20 sm:w-28 h-2.5 rounded-full bg-[#0e0a1f] border border-indigo-300/35 overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-blue-500 to-cyan-400"
+                        style={{ width: `${Math.min(100, Math.round((xp / maxXp) * 100))}%` }}
                       />
-                      {isTurn && (
-                        <span className="text-[8px] font-black text-amber-300 tracking-wider">
-                          TURN
-                        </span>
-                      )}
+                      <span className="absolute inset-0 flex items-center justify-center text-[7px] sm:text-[8px] font-bold text-white tabular-nums">
+                        {xp.toLocaleString()} / {maxXp.toLocaleString()}
+                      </span>
                     </div>
                   </div>
-                );
-              })}
-            </aside>
+                </button>
+              </div>
 
-            {/* 4. Right Vertical 5-Feature Button Stack (Rewards, Missions, Events, Spin, Shop) */}
-            <aside className="absolute right-2.5 sm:right-4 top-14 sm:top-16 z-20 flex flex-col gap-1.5 sm:gap-2">
-              {rightMenuButtons.map((btn) => {
-                const Icon = btn.icon;
-                return (
-                  <button
-                    key={btn.id}
-                    onClick={() => {
-                      soundFX.playClick();
-                      btn.onClick();
-                    }}
-                    className="relative w-14 sm:w-16 py-1.5 sm:py-2 rounded-2xl bg-gradient-to-b from-[#281f54]/95 to-[#161030]/95 border border-indigo-300/40 hover:border-amber-400 shadow-lg flex flex-col items-center justify-center gap-0.5 transition-transform hover:scale-105"
-                  >
-                    {btn.badge && (
-                      <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-500 border border-white text-[9px] font-bold text-white flex items-center justify-center">
-                        !
-                      </span>
-                    )}
-                    <div
-                      className={`w-6 h-6 sm:w-7 sm:h-7 rounded-xl bg-gradient-to-br ${btn.color} flex items-center justify-center text-white shadow`}
-                    >
-                      <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                    </div>
-                    <span className="font-['Outfit'] font-bold text-[10px] sm:text-[11px] text-white leading-tight">
-                      {btn.label}
+              {/* Center: Live Turn & Step-by-Step Status Pill */}
+              <div className="hidden sm:flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1a1230]/90 border border-amber-400/40 text-[11px] text-slate-200 shadow-lg max-w-xs md:max-w-md truncate">
+                {isPawnWalking ? (
+                  <span className="flex items-center gap-1.5 font-extrabold text-amber-300 animate-pulse">
+                    <Footprints className="w-3.5 h-3.5" />
+                    <span>
+                      {currentPlayer.name}&apos;s Goti walking {singleDieValue}{' '}
+                      {singleDieValue === 1 ? 'box' : 'boxes'}...
                     </span>
-                  </button>
-                );
-              })}
-            </aside>
+                  </span>
+                ) : (
+                  <span className="truncate font-semibold text-amber-100">
+                    {logs[0] || `Turn: ${currentPlayer.name}`}
+                  </span>
+                )}
+              </div>
 
-            {/* 5. Bottom Action Dock (Trade | Build | Property | SINGLE-DIE ROLL DICE | Assets | Bank | Chat) */}
-            <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-20 w-full max-w-4xl px-3 flex flex-col items-center">
-              {/* Micro Control Strip Above Dock */}
-              <div className="mb-1 flex items-center gap-2 px-3 py-0.5 rounded-full bg-[#150f2d]/85 border border-white/15 text-[10px] sm:text-xs text-slate-300 shadow">
-                <span className="font-bold text-amber-300">
-                  Turn: {currentPlayer.name} (Die: {singleDieValue})
-                </span>
-                <span>·</span>
+              {/* Right: Currencies (Coins, Gems, Tickets) & Action Icons */}
+              <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                {/* Coins */}
+                <button
+                  onClick={() => setUtilityModalMode('shop')}
+                  className="flex items-center gap-1 pl-1 pr-1 py-0.5 rounded-full bg-[#1a1333]/95 border border-indigo-300/40 shadow-lg"
+                >
+                  <div className="w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-gradient-to-b from-yellow-300 to-amber-500 border border-yellow-100 flex items-center justify-center font-['Outfit'] font-black text-stone-950 text-[10px]">
+                    S
+                  </div>
+                  <span className="font-['Outfit'] font-extrabold text-[11px] sm:text-xs text-white tabular-nums">
+                    {coins.toLocaleString()}
+                  </span>
+                  <span className="w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full bg-emerald-500 flex items-center justify-center text-white">
+                    <Plus className="w-2.5 h-2.5 stroke-[3]" />
+                  </span>
+                </button>
+
+                {/* Gems */}
+                <button
+                  onClick={() => setUtilityModalMode('shop')}
+                  className="flex items-center gap-1 pl-1 pr-1 py-0.5 rounded-full bg-[#1a1333]/95 border border-indigo-300/40 shadow-lg"
+                >
+                  <div className="w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-gradient-to-b from-fuchsia-400 to-purple-700 border border-fuchsia-200 flex items-center justify-center text-white text-[9px]">
+                    ◆
+                  </div>
+                  <span className="font-['Outfit'] font-extrabold text-[11px] sm:text-xs text-white tabular-nums">
+                    {gems.toLocaleString()}
+                  </span>
+                  <span className="w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full bg-emerald-500 flex items-center justify-center text-white">
+                    <Plus className="w-2.5 h-2.5 stroke-[3]" />
+                  </span>
+                </button>
+
+                {/* Tickets 30/30 */}
+                <button
+                  onClick={() => setShowSpinModal(true)}
+                  className="hidden md:flex items-center gap-1 pl-1.5 pr-1 py-0.5 rounded-full bg-[#1a1333]/95 border border-indigo-300/40 shadow-lg"
+                >
+                  <span className="px-1 py-0.2 rounded bg-amber-400 text-stone-950 font-black text-[9px]">
+                    ★
+                  </span>
+                  <span className="font-['Outfit'] font-extrabold text-[11px] text-white tabular-nums">
+                    {tickets}/30
+                  </span>
+                </button>
+
+                {/* Landscape Orientation Toggle Button (for Portrait Phones) */}
+                {isPortraitViewport && (
+                  <button
+                    onClick={() => setAutoRotateLandscape((prev) => !prev)}
+                    className="px-2 h-7 sm:h-8 rounded-full bg-amber-400/20 border border-amber-400/70 flex items-center gap-1 text-amber-300 hover:bg-amber-400 hover:text-stone-950 font-['Outfit'] font-bold text-[10px] shadow-lg transition-colors"
+                    title="Toggle Landscape Rotation"
+                  >
+                    <RotateCw className="w-3 h-3" />
+                    <span>Rotate</span>
+                  </button>
+                )}
+
+                {/* Camera Angle Quick Button */}
                 <button
                   onClick={() =>
                     setCameraPreset((prev) =>
@@ -967,182 +988,309 @@ export default function App() {
                           : 'isometric'
                     )
                   }
-                  className="hover:text-white flex items-center gap-1 text-cyan-300 font-semibold"
+                  className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[#1a1333]/95 border border-indigo-300/40 flex items-center justify-center text-cyan-300 hover:text-white shadow-lg"
+                  title="Switch 3D Camera Angle"
                 >
-                  <Camera className="w-3 h-3" />
-                  <span className="capitalize">{cameraPreset} Cam</span>
+                  <Camera className="w-3.5 h-3.5" />
                 </button>
-                <span>·</span>
+
+                {/* Sound Toggle */}
                 <button
                   onClick={() => {
                     soundFX.enabled = !soundEnabled;
                     setSoundEnabled(!soundEnabled);
                   }}
-                  className="hover:text-white flex items-center"
+                  className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[#1a1333]/95 border border-indigo-300/40 flex items-center justify-center text-slate-100 hover:text-amber-300 shadow-lg"
+                  title="Toggle Sound Effects"
                 >
                   {soundEnabled ? (
                     <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
                   ) : (
-                    <VolumeX className="w-3.5 h-3.5 text-slate-500" />
+                    <VolumeX className="w-3.5 h-3.5 text-slate-400" />
                   )}
                 </button>
-                <span>·</span>
+
+                {/* Notifications Bell */}
                 <button
-                  onClick={() => setHudCollapsed(true)}
-                  className="hover:text-white flex items-center gap-1"
+                  onClick={() => triggerToast(logs[0] || 'Match in progress')}
+                  className="relative w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[#1a1333]/95 border border-indigo-300/40 flex items-center justify-center text-slate-100 hover:text-amber-300 shadow-lg"
+                  aria-label="Notifications"
                 >
-                  <EyeOff className="w-3 h-3 text-slate-400" />
-                  <span>Zen</span>
+                  <Bell className="w-3.5 h-3.5" />
+                  <span className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-red-500 border border-white" />
                 </button>
-                <span>·</span>
+
+                {/* Admin & Unity C# Stack Button */}
                 <button
                   onClick={() => setShowAdminModal(true)}
-                  className="text-amber-300 hover:text-white font-bold flex items-center gap-1"
+                  className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[#1a1333]/95 border border-amber-400/60 flex items-center justify-center text-amber-300 hover:bg-amber-400 hover:text-stone-950 shadow-lg transition-colors"
+                  aria-label="Open Admin Panel"
+                  title="Admin Panel & Unity C#"
                 >
-                  <ShieldCheck className="w-3 h-3" />
-                  <span>Unity C#</span>
+                  <Settings className="w-3.5 h-3.5" />
                 </button>
-                {!currentPlayer.isBot && !isPawnWalking && (
-                  <>
-                    <span>·</span>
-                    <button
-                      onClick={handleEndTurn}
-                      className="font-bold text-emerald-300 hover:text-white underline"
-                    >
-                      Next Turn →
-                    </button>
-                  </>
-                )}
               </div>
+            </header>
 
-              {/* Main Bottom Action Buttons */}
-              <div className="w-full flex items-end justify-center gap-1.5 sm:gap-2.5">
-                {/* Trade */}
-                <button
-                  onClick={() => {
-                    soundFX.playClick();
-                    setUtilityModalMode('trade');
-                  }}
-                  className="w-15 sm:w-19 py-1.5 sm:py-2 rounded-2xl bg-gradient-to-b from-[#2b2254]/95 to-[#171230]/95 border border-indigo-300/40 hover:border-amber-400 shadow-lg flex flex-col items-center gap-0.5 transition-transform hover:scale-105"
-                >
-                  <ArrowLeftRight className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400" />
-                  <span className="font-['Outfit'] font-bold text-[10px] sm:text-xs text-white">
-                    Trade
-                  </span>
-                </button>
+            {/* Zen Mode Restore Button when HUD is collapsed */}
+            {hudCollapsed && (
+              <button
+                onClick={() => setHudCollapsed(false)}
+                className="absolute bottom-3 right-3 z-30 px-3.5 py-1.5 rounded-full bg-amber-400 text-stone-950 font-['Outfit'] font-extrabold text-xs shadow-xl flex items-center gap-1"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>Show HUD</span>
+              </button>
+            )}
 
-                {/* Build */}
-                <button
-                  onClick={() => {
-                    soundFX.playClick();
-                    const currentTile = tiles[humanPlayer.position];
-                    const ownedTile =
-                      currentTile && currentTile.ownerId === humanPlayer.id
-                        ? currentTile
-                        : tiles.find((t) => t.ownerId === humanPlayer.id) || tiles[2];
-                    setSelectedTile(ownedTile);
-                  }}
-                  className="w-15 sm:w-19 py-1.5 sm:py-2 rounded-2xl bg-gradient-to-b from-[#2b2254]/95 to-[#171230]/95 border border-indigo-300/40 hover:border-amber-400 shadow-lg flex flex-col items-center gap-0.5 transition-transform hover:scale-105"
-                >
-                  <Home className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400" />
-                  <span className="font-['Outfit'] font-bold text-[10px] sm:text-xs text-white">
-                    Build
-                  </span>
-                </button>
+            {!hudCollapsed && (
+              <>
+                {/* 3. Left Vertical 4-Player Roster Stack — Sized to fit between Top Bar and Bottom Dock with ZERO overlap */}
+                <aside className="absolute left-2 sm:left-3.5 top-11 sm:top-13 bottom-14 sm:bottom-16 z-20 flex flex-col justify-between w-34 sm:w-44 pointer-events-auto">
+                  {players.map((player, index) => {
+                    const isTurn = currentTurnIndex === index;
+                    const currentBox = tiles[player.position]?.shortName || 'GO';
+                    return (
+                      <div
+                        key={player.id}
+                        onClick={() => {
+                          const t = tiles[player.position];
+                          if (t) {
+                            setIsLandingDecisionModal(false);
+                            setSelectedTile(t);
+                          }
+                        }}
+                        className={`cursor-pointer flex items-center justify-between px-2 py-1 rounded-2xl transition-all ${
+                          isTurn
+                            ? 'bg-gradient-to-r from-[#2e235c]/95 to-[#1f1742]/95 border-2 border-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.5)]'
+                            : 'bg-[#1a1433]/90 border border-indigo-300/30 hover:border-indigo-300/60 shadow'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <PlayerAvatarIllustration
+                            avatarId={player.avatarId}
+                            size="sm"
+                            borderColor={isTurn ? '#fbbf24' : player.colorHex}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1">
+                              {player.isCrown && (
+                                <Crown className="w-2.5 h-2.5 text-amber-400 fill-amber-400 shrink-0" />
+                              )}
+                              <span className="font-['Outfit'] font-bold text-[11px] sm:text-xs text-white truncate leading-tight">
+                                {player.name}
+                              </span>
+                            </div>
+                            <div className="font-['Outfit'] font-extrabold text-[10px] sm:text-xs text-amber-300 tabular-nums leading-tight">
+                              ₹ {player.displayNetWorth}
+                            </div>
+                            <div className="text-[8px] sm:text-[9px] text-slate-300/80 truncate leading-none">
+                              {currentBox} • ₹{player.cash}
+                            </div>
+                          </div>
+                        </div>
 
-                {/* Property */}
-                <button
-                  onClick={() => {
-                    soundFX.playClick();
-                    const currentTile = tiles[humanPlayer.position];
-                    setSelectedTile(
-                      currentTile &&
-                        (currentTile.type === 'property' || currentTile.type === 'utility')
-                        ? currentTile
-                        : tiles[2]
+                        <div className="flex flex-col items-end gap-0.5 shrink-0">
+                          <span
+                            className={`w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-full border border-white/70 ${
+                              isTurn
+                                ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
+                                : 'bg-emerald-500/80'
+                            }`}
+                          />
+                          {isTurn && (
+                            <span className="text-[7px] font-black text-amber-300 tracking-wider">
+                              TURN
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     );
-                  }}
-                  className="w-15 sm:w-19 py-1.5 sm:py-2 rounded-2xl bg-gradient-to-b from-[#2b2254]/95 to-[#171230]/95 border border-indigo-300/40 hover:border-amber-400 shadow-lg flex flex-col items-center gap-0.5 transition-transform hover:scale-105"
-                >
-                  <Layers className="w-4 h-4 sm:w-5 sm:h-5 text-purple-400" />
-                  <span className="font-['Outfit'] font-bold text-[10px] sm:text-xs text-white">
-                    Property
-                  </span>
-                </button>
+                  })}
+                </aside>
 
-                {/* Center Hero CTA: SINGLE-DIE ROLL DICE */}
-                <button
-                  onClick={handleRollDice}
-                  disabled={isRolling || isPawnWalking}
-                  className={`relative px-6 sm:px-11 pt-3.5 pb-2 sm:pt-4 sm:pb-2.5 rounded-full bg-gradient-to-b from-amber-300 via-amber-500 to-amber-700 border-[2.5px] border-yellow-200 shadow-[0_0_28px_rgba(245,158,11,0.8)] hover:brightness-110 active:scale-95 transition-all flex flex-col items-center shrink-0 ${
-                    isPawnWalking ? 'opacity-90 cursor-wait' : ''
-                  }`}
-                >
-                  <div className="-mt-7 sm:-mt-9 mb-0.5 flex items-center justify-center">
-                    <SinglePipDieBadge value={singleDieValue} isRolling={isRolling} />
+                {/* 4. Right Vertical 5-Feature Button Stack — Sized to fit between Top Bar and Bottom Dock with ZERO overlap */}
+                <aside className="absolute right-2 sm:right-3.5 top-11 sm:top-13 bottom-14 sm:bottom-16 z-20 flex flex-col justify-between pointer-events-auto">
+                  {rightMenuButtons.map((btn) => {
+                    const Icon = btn.icon;
+                    return (
+                      <button
+                        key={btn.id}
+                        onClick={() => {
+                          soundFX.playClick();
+                          btn.onClick();
+                        }}
+                        className="relative w-12 sm:w-15 py-1 rounded-xl sm:rounded-2xl bg-gradient-to-b from-[#281f54]/95 to-[#161030]/95 border border-indigo-300/40 hover:border-amber-400 shadow-md flex flex-col items-center justify-center gap-0.5 transition-transform hover:scale-105"
+                      >
+                        {btn.badge && (
+                          <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-red-500 border border-white text-[8px] font-bold text-white flex items-center justify-center">
+                            !
+                          </span>
+                        )}
+                        <div
+                          className={`w-5 h-5 sm:w-6 sm:h-6 rounded-lg bg-gradient-to-br ${btn.color} flex items-center justify-center text-white shadow`}
+                        >
+                          <Icon className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                        </div>
+                        <span className="font-['Outfit'] font-bold text-[9px] sm:text-[10px] text-white leading-none">
+                          {btn.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </aside>
+
+                {/* 5. Clean Bottom Action Dock (Trade | Build | Property | SINGLE-DIE ROLL DICE | Assets | Bank | Chat) */}
+                <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 z-20 w-full max-w-3xl px-2 flex flex-col items-center">
+                  {/* Main Bottom Action Buttons */}
+                  <div className="w-full flex items-end justify-center gap-1.5 sm:gap-2">
+                    {/* Trade */}
+                    <button
+                      onClick={() => {
+                        soundFX.playClick();
+                        setUtilityModalMode('trade');
+                      }}
+                      className="w-13 sm:w-16 py-1 sm:py-1.5 rounded-xl sm:rounded-2xl bg-gradient-to-b from-[#2b2254]/95 to-[#171230]/95 border border-indigo-300/40 hover:border-amber-400 shadow-lg flex flex-col items-center gap-0.5 transition-transform hover:scale-105"
+                    >
+                      <ArrowLeftRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400" />
+                      <span className="font-['Outfit'] font-bold text-[9px] sm:text-[11px] text-white leading-tight">
+                        Trade
+                      </span>
+                    </button>
+
+                    {/* Build */}
+                    <button
+                      onClick={() => {
+                        soundFX.playClick();
+                        setIsLandingDecisionModal(false);
+                        const currentTile = tiles[humanPlayer.position];
+                        const ownedTile =
+                          currentTile && currentTile.ownerId === humanPlayer.id
+                            ? currentTile
+                            : tiles.find((t) => t.ownerId === humanPlayer.id) || tiles[2];
+                        setSelectedTile(ownedTile);
+                      }}
+                      className="w-13 sm:w-16 py-1 sm:py-1.5 rounded-xl sm:rounded-2xl bg-gradient-to-b from-[#2b2254]/95 to-[#171230]/95 border border-indigo-300/40 hover:border-amber-400 shadow-lg flex flex-col items-center gap-0.5 transition-transform hover:scale-105"
+                    >
+                      <Home className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400" />
+                      <span className="font-['Outfit'] font-bold text-[9px] sm:text-[11px] text-white leading-tight">
+                        Build
+                      </span>
+                    </button>
+
+                    {/* Property */}
+                    <button
+                      onClick={() => {
+                        soundFX.playClick();
+                        setIsLandingDecisionModal(false);
+                        const currentTile = tiles[humanPlayer.position];
+                        setSelectedTile(
+                          currentTile &&
+                            (currentTile.type === 'property' || currentTile.type === 'utility')
+                            ? currentTile
+                            : tiles[2]
+                        );
+                      }}
+                      className="w-13 sm:w-16 py-1 sm:py-1.5 rounded-xl sm:rounded-2xl bg-gradient-to-b from-[#2b2254]/95 to-[#171230]/95 border border-indigo-300/40 hover:border-amber-400 shadow-lg flex flex-col items-center gap-0.5 transition-transform hover:scale-105"
+                    >
+                      <Layers className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-purple-400" />
+                      <span className="font-['Outfit'] font-bold text-[9px] sm:text-[11px] text-white leading-tight">
+                        Property
+                      </span>
+                    </button>
+
+                    {/* Center Hero CTA: SINGLE-DIE ROLL DICE */}
+                    <button
+                      onClick={handleRollDice}
+                      disabled={isRolling || isPawnWalking || currentPlayer.isBot}
+                      className={`relative px-5 sm:px-9 pt-2.5 pb-1.5 sm:pt-3 sm:pb-2 rounded-full bg-gradient-to-b from-amber-300 via-amber-500 to-amber-700 border-2 border-yellow-200 shadow-[0_0_25px_rgba(245,158,11,0.85)] hover:brightness-110 active:scale-95 transition-all flex flex-col items-center shrink-0 ${
+                        isPawnWalking || currentPlayer.isBot ? 'opacity-90' : ''
+                      }`}
+                    >
+                      <div className="-mt-6 sm:-mt-8 mb-0.5 flex items-center justify-center">
+                        <SinglePipDieBadge value={singleDieValue} isRolling={isRolling} />
+                      </div>
+                      <span className="font-['Outfit'] font-black text-xs sm:text-lg tracking-wider text-white drop-shadow-[0_2px_3px_rgba(0,0,0,0.85)] whitespace-nowrap">
+                        {isRolling
+                          ? 'ROLLING...'
+                          : isPawnWalking
+                            ? `WALKING ${singleDieValue}...`
+                            : currentPlayer.isBot
+                              ? `${currentPlayer.name.toUpperCase()}'S TURN`
+                              : 'ROLL DICE'}
+                      </span>
+                    </button>
+
+                    {/* Assets */}
+                    <button
+                      onClick={() => {
+                        soundFX.playClick();
+                        setUtilityModalMode('assets');
+                      }}
+                      className="w-13 sm:w-16 py-1 sm:py-1.5 rounded-xl sm:rounded-2xl bg-gradient-to-b from-[#2b2254]/95 to-[#171230]/95 border border-indigo-300/40 hover:border-amber-400 shadow-lg flex flex-col items-center gap-0.5 transition-transform hover:scale-105"
+                    >
+                      <BarChart3 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400" />
+                      <span className="font-['Outfit'] font-bold text-[9px] sm:text-[11px] text-white leading-tight">
+                        Assets
+                      </span>
+                    </button>
+
+                    {/* Bank */}
+                    <button
+                      onClick={() => {
+                        soundFX.playClick();
+                        setUtilityModalMode('bank');
+                      }}
+                      className="w-13 sm:w-16 py-1 sm:py-1.5 rounded-xl sm:rounded-2xl bg-gradient-to-b from-[#2b2254]/95 to-[#171230]/95 border border-indigo-300/40 hover:border-amber-400 shadow-lg flex flex-col items-center gap-0.5 transition-transform hover:scale-105"
+                    >
+                      <Landmark className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400" />
+                      <span className="font-['Outfit'] font-bold text-[9px] sm:text-[11px] text-white leading-tight">
+                        Bank
+                      </span>
+                    </button>
+
+                    {/* Chat */}
+                    <button
+                      onClick={() => {
+                        soundFX.playClick();
+                        setUtilityModalMode('chat');
+                      }}
+                      className="w-13 sm:w-16 py-1 sm:py-1.5 rounded-xl sm:rounded-2xl bg-gradient-to-b from-[#2b2254]/95 to-[#171230]/95 border border-indigo-300/40 hover:border-amber-400 shadow-lg flex flex-col items-center gap-0.5 transition-transform hover:scale-105"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400" />
+                      <span className="font-['Outfit'] font-bold text-[9px] sm:text-[11px] text-white leading-tight">
+                        Chat
+                      </span>
+                    </button>
                   </div>
-                  <span className="font-['Outfit'] font-black text-sm sm:text-xl tracking-wider text-white drop-shadow-[0_2px_3px_rgba(0,0,0,0.85)] whitespace-nowrap">
-                    {isRolling
-                      ? 'ROLLING...'
-                      : isPawnWalking
-                        ? `WALKING ${singleDieValue}...`
-                        : 'ROLL DICE'}
-                  </span>
-                </button>
-
-                {/* Assets */}
-                <button
-                  onClick={() => {
-                    soundFX.playClick();
-                    setUtilityModalMode('assets');
-                  }}
-                  className="w-15 sm:w-19 py-1.5 sm:py-2 rounded-2xl bg-gradient-to-b from-[#2b2254]/95 to-[#171230]/95 border border-indigo-300/40 hover:border-amber-400 shadow-lg flex flex-col items-center gap-0.5 transition-transform hover:scale-105"
-                >
-                  <BarChart3 className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400" />
-                  <span className="font-['Outfit'] font-bold text-[10px] sm:text-xs text-white">
-                    Assets
-                  </span>
-                </button>
-
-                {/* Bank */}
-                <button
-                  onClick={() => {
-                    soundFX.playClick();
-                    setUtilityModalMode('bank');
-                  }}
-                  className="w-15 sm:w-19 py-1.5 sm:py-2 rounded-2xl bg-gradient-to-b from-[#2b2254]/95 to-[#171230]/95 border border-indigo-300/40 hover:border-amber-400 shadow-lg flex flex-col items-center gap-0.5 transition-transform hover:scale-105"
-                >
-                  <Landmark className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400" />
-                  <span className="font-['Outfit'] font-bold text-[10px] sm:text-xs text-white">
-                    Bank
-                  </span>
-                </button>
-
-                {/* Chat */}
-                <button
-                  onClick={() => {
-                    soundFX.playClick();
-                    setUtilityModalMode('chat');
-                  }}
-                  className="w-15 sm:w-19 py-1.5 sm:py-2 rounded-2xl bg-gradient-to-b from-[#2b2254]/95 to-[#171230]/95 border border-indigo-300/40 hover:border-amber-400 shadow-lg flex flex-col items-center gap-0.5 transition-transform hover:scale-105"
-                >
-                  <MessageSquare className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400" />
-                  <span className="font-['Outfit'] font-bold text-[10px] sm:text-xs text-white">
-                    Chat
-                  </span>
-                </button>
-              </div>
-            </div>
+                </div>
+              </>
+            )}
           </>
         )}
 
-        {/* 6. Interactive Modals (Rendered inside the Landscape container so they also appear in Landscape) */}
+        {/* Live Toast Notification */}
+        {toastBanner && (
+          <div className="absolute top-12 left-1/2 -translate-x-1/2 z-50 px-4 py-1 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 text-stone-950 font-['Outfit'] font-extrabold text-xs shadow-xl whitespace-nowrap">
+            {toastBanner}
+          </div>
+        )}
+
+        {/* 6. Interactive Modals (Rendered inside the Landscape container with pinned Back & Close buttons) */}
         {selectedTile && (
           <PropertyDetailsModal
             tile={selectedTile}
             currentPlayer={humanPlayer}
             players={players}
-            onClose={() => setSelectedTile(null)}
+            isLandingPrompt={isLandingDecisionModal}
+            onClose={() => {
+              const wasLanding = isLandingDecisionModal;
+              setIsLandingDecisionModal(false);
+              setSelectedTile(null);
+              if (wasLanding) {
+                advanceTurnToNextPlayer();
+              }
+            }}
             onBuy={handleBuyProperty}
             onBuild={handleBuildHouse}
             onMortgage={handleMortgageProperty}
@@ -1152,7 +1300,12 @@ export default function App() {
         {activeChanceCard && (
           <ChanceCardModal
             card={activeChanceCard}
-            onClose={() => setActiveChanceCard(null)}
+            onClose={() => {
+              setActiveChanceCard(null);
+              if (!currentPlayer.isBot) {
+                advanceTurnToNextPlayer();
+              }
+            }}
           />
         )}
 
@@ -1188,6 +1341,7 @@ export default function App() {
         {showHomeLobbyModal && (
           <HomeLobbyModal
             playerName={playerName}
+            level={level}
             coins={coins}
             gems={gems}
             roomId={roomId}
@@ -1205,6 +1359,7 @@ export default function App() {
                 setPlayers(INITIAL_PLAYERS);
                 setCurrentTurnIndex(0);
               }
+              setActiveScreen('board');
               triggerToast(`Joined ${mode.toUpperCase()} Match (Room: ${targetRoom})`);
             }}
             onOpenProfile={() => {
@@ -1276,7 +1431,10 @@ export default function App() {
               }
               triggerToast('Trade completed!');
             }}
-            onSelectTileForDetails={(tile) => setSelectedTile(tile)}
+            onSelectTileForDetails={(tile) => {
+              setIsLandingDecisionModal(false);
+              setSelectedTile(tile);
+            }}
             onClaimReward={handleClaimReward}
             onClose={() => setUtilityModalMode(null)}
           />

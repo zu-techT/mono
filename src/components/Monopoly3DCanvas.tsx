@@ -489,34 +489,34 @@ export const Monopoly3DCanvas: React.FC<Monopoly3DCanvasProps> = ({
     scene.fog = new THREE.FogExp2(0x22120a, 0.014);
 
     // Close-up isometric camera framing the board tightly like the reference photo
-    const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 140);
+    const camera = new THREE.PerspectiveCamera(32, width / height, 0.1, 140);
 
     // Custom spherical orbit state so touch-drag works in both normal and 90°-rotated landscape mode
     const orbitState = {
       theta: Math.PI / 4, // 45 deg (looking straight from GO corner)
-      phi: 0.82, // Elevation angle
-      radius: 14.2,
+      phi: 0.88, // Elevation angle
+      radius: 11.5,
       targetTheta: Math.PI / 4,
-      targetPhi: 0.82,
-      targetRadius: 14.2,
-      targetY: 0.18,
+      targetPhi: 0.88,
+      targetRadius: 11.5,
+      targetY: -0.05,
     };
 
     const applyPresetToOrbit = (preset: 'isometric' | 'top' | 'cinematic', aspect: number) => {
-      const zoomScale = aspect < 1.25 ? 1.25 : 1.0;
+      const zoomScale = aspect < 1.25 ? 1.2 : 1.0;
       if (preset === 'top') {
         orbitState.targetTheta = Math.PI / 4;
         orbitState.targetPhi = 0.22;
-        orbitState.targetRadius = 15.8 * zoomScale;
+        orbitState.targetRadius = 13.8 * zoomScale;
       } else if (preset === 'cinematic') {
-        orbitState.targetTheta = Math.PI / 4 + 0.18;
-        orbitState.targetPhi = 0.96;
-        orbitState.targetRadius = 12.8 * zoomScale;
+        orbitState.targetTheta = Math.PI / 4 + 0.16;
+        orbitState.targetPhi = 0.98;
+        orbitState.targetRadius = 10.6 * zoomScale;
       } else {
         // Default tight isometric view matching the reference image
         orbitState.targetTheta = Math.PI / 4;
-        orbitState.targetPhi = 0.84;
-        orbitState.targetRadius = 13.6 * zoomScale;
+        orbitState.targetPhi = 0.88;
+        orbitState.targetRadius = 11.5 * zoomScale;
       }
     };
 
