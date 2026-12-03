@@ -1,0 +1,6 @@
+{
+  "name": "Monopoly Deluxe 3D",
+  "description": "3D Isometric Monopoly Deluxe board game with real-time Socket.IO multiplayer, Firebase cloud profiles, React Admin Panel, and Unity 3D C# architecture suite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

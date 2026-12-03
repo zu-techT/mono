@@ -1,0 +1,245 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public player profile for Monopoly Deluxe 3D containing game progression, currency, and match statistics without PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown on board and leaderboard",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "avatarId": {
+          "type": "string",
+          "description": "Selected avatar identifier",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "level": {
+          "type": "integer",
+          "description": "Player experience level (1 to 999)"
+        },
+        "xp": {
+          "type": "integer",
+          "description": "Current experience points"
+        },
+        "coins": {
+          "type": "integer",
+          "description": "Total Monopoly Deluxe gold coins balance"
+        },
+        "gems": {
+          "type": "integer",
+          "description": "Total purple gems balance"
+        },
+        "tickets": {
+          "type": "integer",
+          "description": "Event tickets balance (0 to 999)"
+        },
+        "matchesPlayed": {
+          "type": "integer",
+          "description": "Total matches played"
+        },
+        "matchesWon": {
+          "type": "integer",
+          "description": "Total matches won"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of profile creation"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile update"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "avatarId",
+        "level",
+        "xp",
+        "coins",
+        "gems",
+        "tickets",
+        "matchesPlayed",
+        "matchesWon",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated private PII record for the player.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified user email address",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "MatchRecord": {
+      "title": "MatchRecord",
+      "description": "Record of a Monopoly Deluxe 3D match room and outcome.",
+      "type": "object",
+      "properties": {
+        "matchId": {
+          "type": "string",
+          "description": "Unique match identifier",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "UID of the user who created or hosted the match",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mode": {
+          "type": "string",
+          "description": "Game mode",
+          "enum": ["online", "friends", "computer"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Lifecycle status of the match",
+          "enum": ["active", "completed", "abandoned"]
+        },
+        "winnerName": {
+          "type": "string",
+          "description": "Display name of winner",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Number of players in match (2 to 4)"
+        },
+        "prizePool": {
+          "type": "integer",
+          "description": "Prize pool in INR coins"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Match creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Match last update timestamp"
+        }
+      },
+      "required": [
+        "matchId",
+        "hostUid",
+        "mode",
+        "status",
+        "winnerName",
+        "playerCount",
+        "prizePool",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminConfig": {
+      "title": "AdminConfig",
+      "description": "Global game economy and board parameters managed via React Admin Panel.",
+      "type": "object",
+      "properties": {
+        "configId": {
+          "type": "string",
+          "description": "Configuration document ID",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Admin UID who updated the config",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "startingCash": {
+          "type": "integer",
+          "description": "Default starting cash per player in INR"
+        },
+        "goSalary": {
+          "type": "integer",
+          "description": "Salary collected when passing GO in INR"
+        },
+        "taxAmount": {
+          "type": "integer",
+          "description": "Income tax tile penalty in INR"
+        },
+        "maxHouses": {
+          "type": "integer",
+          "description": "Maximum houses before hotel upgrade (1 to 4)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of config update"
+        }
+      },
+      "required": [
+        "configId",
+        "updatedByUid",
+        "startingCash",
+        "goSalary",
+        "taxAmount",
+        "maxHouses",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public player profiles with non-PII stats and progression"
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Strictly isolated PII subcollection for user email"
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRecord" },
+      "description": "Match history and multiplayer room records"
+    },
+    "/adminConfigs/{configId}": {
+      "schema": { "$ref": "#/entities/AdminConfig" },
+      "description": "Admin panel game economy and rule configurations"
+    }
+  }
+}
